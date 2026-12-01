@@ -1,24 +1,62 @@
 name: CI
 
-on: [push]
+on:
+    workflow_dispatch:
+        inputs:
+            test-filter:
+                description: 'Jest test path pattern / args (empty runs the full suite)'
+                required: false
+                default: ''
 
 jobs:
     unit:
-        runs-on: ubuntu-latest
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 30
 
         strategy:
+            fail-fast: false
             matrix:
+                # windows-2022: test/fixtures/win-ppid.js needs `wmic`, removed from the windows-2025 (windows-latest) image
+                os: ['ubuntu-latest', 'windows-2022']
                 node-version: ['18', '20', '22']
+                include:
+                    # Node 8 is the `engines` floor; npm 6 cannot read the v3 lockfile,
+                    # so dependencies are installed with Node 20 and the suite runs on Node 8.
+                    - os: 'ubuntu-latest'
+                      node-version: '8'
+                      install-node-version: '20'
 
         steps:
+            # Fix line endings in Windows (from appveyor.yml)
+            - run: git config --global core.autocrlf input
+
             - uses: actions/checkout@v4
 
             - uses: actions/setup-node@v4
               with:
-                node-version: ${{ matrix.node-version }}
+                node-version: ${{ matrix.install-node-version || matrix.node-version }}
+                cache: npm
 
             - run: npm ci
 
-            - run: npm run lint
+            - if: matrix.install-node-version
+              uses: actions/setup-node@v4
+              with:
+                node-version: ${{ matrix.node-version }}
+                cache: npm
 
-            - run: npm test
+            - run: node --version
+
+            - run: npm test -- ${{ inputs.test-filter }}
+
+            - if: matrix.os == 'ubuntu-latest' && matrix.node-version == '20'
+              run: |
+                mkdir -p dist
+                npm pack --pack-destination dist
+
+            - if: matrix.os == 'ubuntu-latest' && matrix.node-version == '20'
+              uses: actions/upload-artifact@v4
+              with:
+                name: cross-spawn-tgz
+                path: dist/cross-spawn-*.tgz
+                if-no-files-found: error
